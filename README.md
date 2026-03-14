@@ -1,85 +1,316 @@
-# Symfony Blog
+# Currency Exchange — Symfony 8.0
 
-Symfony 7.4 · PHP 8.3 · MariaDB 11.3 · Docker · GitHub Actions CI/CD
+Symfony 8.0 · PHP 8.5 · MySQL 8.4 · Nginx 1.27 · Docker
 
-## Стек
-
-| Сервис | Образ                | Назначение  |
-|--------|----------------------|-------------|
-| nginx  | `nginx:1.27-alpine`  | Веб-сервер  |
-| php    | `php:8.3-fpm-alpine` | PHP-FPM     |
-| db     | `mariadb:11.3`       | База данных |
+Сервис импорта курсов валют и конвертации между парами валют с поддержкой двух источников данных: **ECB** (Европейский центральный банк) и **CBR** (Центральный банк России).
 
 ---
 
-## Быстрый старт (локально)
+## Стек
 
-### 1. Клонировать и настроить переменные окружения
+| Сервис | Образ                | Назначение              |
+|--------|----------------------|-------------------------|
+| nginx  | `nginx:1.27-alpine`  | Веб-сервер (HTTP/HTTPS) |
+| php    | `php:8.5-fpm-alpine` | PHP-FPM                 |
+| db     | `mysql:8.4`          | База данных             |
+
+---
+
+## Требования
+
+- [Docker Desktop](https://www.docker.com/products/docker-desktop/) (Windows / macOS / Linux)
+- **Windows:** PowerShell 5.1+
+
+---
+
+## Быстрый старт
+
+### 1. Клонировать репозиторий
 
 ```bash
 git clone <repo-url>
-cd <папка проекта>
+cd <папка-проекта>
+```
 
+### 2. Создать `.env`
+
+```bash
 cp .env.example .env
 ```
 
-Отредактируйте `.env` при необходимости (пароли, имя БД).
+При необходимости отредактируйте пароли и `APP_SECRET` в `.env`.
 
-### 2. Запустить проект
+### 3. Первый запуск
 
 **Linux / macOS:**
 
 ```bash
-make run
+make init
 ```
 
-**Windows PowerShell** (первый запуск — одноразово):
+**Windows (PowerShell):**
 
 ```powershell
-Set-ExecutionPolicy RemoteSigned -Scope CurrentUser
-.\make run
+.\make init
 ```
 
-Приложение будет доступно по адресу **http://localhost**
+Команда выполнит:
+1. Сборку Docker-образов
+2. Запуск контейнеров (MySQL поднимается через healthcheck — PHP и Nginx ждут готовности БД)
+3. `composer install` — Symfony Flex применит рецепты и сгенерирует всю структуру проекта
+4. Применение миграций базы данных
+
+Приложение будет доступно по адресу **https://localhost**
+
+> **Примечание о HTTPS:** используется самоподписанный сертификат.
+> Браузер покажет предупреждение — нажмите «Принять риск» / «Advanced → Proceed».
 
 ---
 
-## Окружения
+## Импорт курсов валют
 
-| Аргумент | APP_ENV | APP_DEBUG | Фикстуры | Кеш          |
-|----------|---------|-----------|----------|--------------|
-| `local`  | `dev`   | `1`       | ✔        | —            |
-| `prod`   | `prod`  | `0`       | ✘        | cache:warmup |
+Доступны две консольные команды для загрузки курсов валют в базу данных:
 
 ```bash
-make run              # ENV=local (по умолчанию)
-make run ENV=prod     # prod-режим
+# Импорт из Европейского центрального банка (ECB)
+# Источник: https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml
+# Базовая валюта: EUR
+php bin/console currency:import:ecb
+
+# Импорт из Центрального банка России (CBR)
+# Источник: https://www.cbr.ru/scripts/XML_daily.asp
+# Базовая валюта: RUB
+php bin/console currency:import:cbr
 ```
+
+Через make:
+
+```bash
+make console CMD="currency:import:ecb"
+make console CMD="currency:import:cbr"
+```
+
+---
+
+## REST API
+
+### POST `/api/v1/currency/exchange`
+
+Конвертация суммы между любыми двумя валютами.
+
+**Тело запроса (JSON):**
+
+| Поле     | Тип    | Описание                                        |
+|----------|--------|-------------------------------------------------|
+| `from`   | string | Код валюты-источника (3 буквы, напр. `USD`)     |
+| `to`     | string | Код целевой валюты (3 буквы, напр. `GBP`)       |
+| `amount` | number | Сумма для конвертации (> 0)                     |
+| `source` | string | Источник курсов: `ECB` или `CBR`                |
+
+**Пример запроса:**
+
+```bash
+curl -X POST https://localhost/api/v1/currency/exchange \
+  -H "Content-Type: application/json" \
+  -d '{"from":"USD","to":"GBP","amount":100,"source":"ECB"}'
+```
+
+**Пример успешного ответа (200):**
+
+```json
+{
+  "from": "USD",
+  "to": "GBP",
+  "amount": 100,
+  "result": 75.3773,
+  "source": "ECB"
+}
+```
+
+**Пример ошибки валидации (422):**
+
+```json
+{
+  "error": "source: Source must be either ECB or CBR."
+}
+```
+
+**Пример ошибки (400) — валюта не найдена в БД:**
+
+```json
+{
+  "error": "Currency \"XYZ\" not found for source \"ECB\". Please run import first."
+}
+```
+
+### Примеры конвертаций
+
+| Запрос           | Источник | Описание                          |
+|------------------|----------|-----------------------------------|
+| EUR → USD        | ECB      | Базовая валюта → небазовая        |
+| USD → EUR        | ECB      | Небазовая → базовая               |
+| USD → GBP        | ECB      | Небазовая → небазовая (кросс)     |
+| USD → RUB        | CBR      | Небазовая → базовая               |
+| EUR → USD        | CBR      | Небазовая → небазовая (кросс)     |
+
+---
+
+## Архитектура
+
+### Слои приложения
+
+```
+Controller (Action)
+    ↓
+ExchangeCurrencyRequest  (валидация)
+    ↓
+CurrencyExchangeProcessor  (бизнес-логика)
+    ↓
+CurrencyRepository
+    ↓
+Database (MySQL)
+```
+
+### Структура `src/`
+
+```
+src/
+├── Command/
+│   ├── AbstractImportCommand.php         # Базовый класс консольной команды
+│   ├── ImportEcbCurrencyCommand.php      # currency:import:ecb
+│   └── ImportCbrCurrencyCommand.php      # currency:import:cbr
+│
+├── Controller/
+│   └── Action/
+│       └── CurrencyExchangeAction.php    # POST /api/v1/currency/exchange
+│
+├── DTO/
+│   └── CreateCurrencyDto.php             # Передача данных из провайдера в сервис
+│
+├── Entity/
+│   └── Currency.php                      # ORM-сущность с полями id, name, currency,
+│                                         # type, nominal, rate, num_code, return_at,
+│                                         # created_at, updated_at
+│
+├── Infrastructure/
+│   ├── HttpClient/
+│   │   ├── AbstractHttpClient.php        # Базовый HTTP-клиент (Symfony HttpClient)
+│   │   ├── EcbHttpClient.php             # Запрос к ECB XML API
+│   │   └── CbrHttpClient.php             # Запрос к CBR XML API
+│   └── Provider/
+│       ├── ProviderInterface.php         # Контракт: prepareData(): CreateCurrencyDto[]
+│       ├── AbstractProvider.php          # Базовый парсер XML
+│       ├── EcbProvider.php               # Парсинг ECB XML → DTO[]
+│       └── CbrProvider.php               # Парсинг CBR XML → DTO[]
+│
+├── Repository/
+│   └── CurrencyRepository.php            # Запросы к БД, метод upsert
+│
+├── Request/
+│   ├── AbstractRequest.php               # Базовый класс запроса с валидацией
+│   └── ExchangeCurrencyRequest.php       # Валидация from/to/amount/source
+│
+├── Resource/
+│   └── ExchangeCurrencyResource.php      # JSON-ответ API
+│
+└── Service/
+    ├── CurrencyImportService.php          # Оркестратор импорта (Provider → Entity → DB)
+    └── CurrencyExchangeProcessor.php     # Логика конвертации (ECB и CBR конвенции)
+```
+
+### Логика конвертации
+
+**ECB** (база = EUR): курс = сколько единиц иностранной валюты за 1 EUR
+- Иностранная → EUR: `base = amount × nominal / rate`
+- EUR → Иностранная: `result = base × rate / nominal`
+
+**CBR** (база = RUB): курс = сколько RUB за `nominal` единиц иностранной валюты
+- Иностранная → RUB: `base = amount × rate / nominal`
+- RUB → Иностранная: `result = base × nominal / rate`
+
+**Кросс-конвертация** (обе валюты небазовые): через базовую валюту источника.
+
+---
+
+## Тесты
+
+```bash
+# Запуск всех тестов
+php bin/phpunit
+
+# Только юнит-тесты
+php bin/phpunit tests/Unit/
+```
+
+Через make:
+```bash
+make test
+```
+
+### Покрытие тестами (`CurrencyExchangeProcessorTest`)
+
+| Тест | Описание |
+|------|----------|
+| `convertToBaseCurrencyEcb` | Конвертация иностранной → EUR (ECB формула) |
+| `convertFromBaseCurrencyEcb` | Конвертация EUR → иностранная (ECB формула) |
+| `convertToBaseCurrencyCbr` | Конвертация иностранной → RUB (CBR формула) |
+| `convertFromBaseCurrencyCbr` | Конвертация RUB → иностранная (CBR формула) |
+| `convertToBaseThrowsOnZeroRate` | Исключение при rate = 0 |
+| `convertFromBaseThrowsOnZeroNominal` | Исключение при nominal = 0 |
+| `runEurToUsdEcb` | EUR → USD через ECB |
+| `runUsdToGbpCrossEcb` | USD → GBP (небазовая → небазовая) через ECB |
+| `runUsdToRubCbr` | USD → RUB через CBR |
+| `runUsdToEurCrossCbr` | USD → EUR (небазовая → небазовая) через CBR |
+| `runWithNominalGreaterThanOne` | Корректность при nominal > 1 (JPY, CNY) |
+| `runIdenticalCurrenciesReturnsOriginalAmount` | USD → USD возвращает исходную сумму |
+| `runWithZeroAmountReturnsZero` | Нулевая сумма |
+| `runThrowsWhenCurrencyNotFound` | Исключение при отсутствии валюты в БД |
 
 ---
 
 ## Все команды
 
+### Linux / macOS (`make`)
+
 ```bash
-make help                       # список всех команд
+make help                          # список всех команд
 
-make run                        # полный запуск (local)
-make run ENV=prod               # запуск в prod
-make stop                       # остановить контейнеры
-make restart                    # перезапустить PHP-контейнер
+# Docker
+make init                          # первый запуск: build + up + composer install + migrate
+make up                            # запустить контейнеры
+make down                          # остановить и удалить контейнеры
+make stop                          # остановить контейнеры
+make restart                       # перезапустить PHP-контейнер
+make logs                          # следить за логами
+make ps                            # статус контейнеров
+make shell                         # открыть sh в PHP-контейнере
 
-make migrate                    # применить миграции
-make fixtures                   # перезагрузить фикстуры (только local)
-make cache-clear                # очистить кеш
-make console CMD="cache:warmup" # любая bin/console команда
+# Зависимости
+make install                       # composer install
+make update                        # composer update
 
-make composer-install           # установить зависимости (local)
-make composer-install ENV=prod  # без dev-пакетов
+# Symfony
+make console CMD="cache:clear"     # bin/console <команда>
+make cc                            # cache:clear
 
-make lint                       # cs-check + phpstan
-make cs-check                   # проверить стиль кода (dry-run)
-make cs-fix                     # автоисправить стиль кода
-make phpstan                    # статический анализ
+# База данных
+make migrate                       # doctrine:migrations:migrate
+make migration-diff                # создать миграцию по изменениям сущностей
+
+# Тесты
+make test                          # PHPUnit
+```
+
+### Windows PowerShell (`.\make`)
+
+```powershell
+.\make init
+.\make up
+.\make down
+.\make console -CMD "currency:import:ecb"
+.\make console -CMD "currency:import:cbr"
+.\make migrate
+.\make test
 ```
 
 ---
@@ -87,189 +318,21 @@ make phpstan                    # статический анализ
 ## Файлы окружения
 
 ```
-project/
-├── .env                        # Docker-переменные — НЕ в git (создаётся из .env.example)
-├── .env.example                # шаблон — в git
-│
+testtask/
+├── .env                   # Docker-переменные — НЕ в git (создайте из .env.example)
+├── .env.example           # шаблон — в git
+
 app/
-├── .env                        # Symfony: базовые значения — в git
-├── .env.local.example          # шаблон для local-разработки — в git
-├── .env.local                  # DATABASE_URL через Docker-переменные — НЕ в git
-├── .env.prod                   # prod: APP_DEBUG=0 — в git
-├── .env.prod.local.example     # шаблон prod-секретов — в git
-└── .env.prod.local             # реальные prod-секреты — НЕ в git
+├── .env                   # Symfony defaults — в git
+└── .env.local             # переопределения для локальной разработки — НЕ в git
 ```
 
-### Корневой `.env` (создаётся из `.env.example`)
+### Как `DATABASE_URL` попадает в приложение
 
-```dotenv
-APP_ENV=prod
-APP_DEBUG=0
-
-NGINX_SERVER_NAME=localhost      # домен для nginx (localhost — local, домен — prod)
-
-MARIADB_DATABASE=blog
-MARIADB_USER=blog_user
-MARIADB_PASSWORD=secret
-MARIADB_ROOT_PASSWORD=root_secret
-```
-
-### Как DATABASE_URL попадает в приложение
+`docker-compose.yml` собирает `DATABASE_URL` из переменных `.env` и пробрасывает в PHP-контейнер напрямую — никакого `app/.env.local` не требуется:
 
 ```
-root/.env  →  MARIADB_USER, MARIADB_PASSWORD, ...
-    ↓ docker-compose.yml
-PHP-контейнер (env):  DB_HOST=db, DB_DATABASE=..., DB_USERNAME=..., DB_PASSWORD=...
-    ↓ app/.env.local (Symfony Dotenv)
-DATABASE_URL="mysql://${DB_USERNAME}:${DB_PASSWORD}@${DB_HOST}:3306/${DB_DATABASE}?..."
+root/.env  →  MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE
+    ↓ docker-compose.yml environment:
+PHP-контейнер:  DATABASE_URL="mysql://user:pass@db:3306/app_db?serverVersion=8.4&charset=utf8mb4"
 ```
-
-Команда `make run` автоматически создаёт `app/.env.local` из шаблона при первом запуске.
-
----
-
-## CI/CD (GitHub Actions)
-
-### CI — запускается на каждый push/PR в `main` и `develop`
-
-Файл: `.github/workflows/ci.yml`
-
-Шаги: установка зависимостей → PHP CS Fixer → PHPStan → миграции → фикстуры.
-
-### CD — автоматический деплой на сервер при пуше в `main`
-
-Файл: `.github/workflows/cd.yml`
-
-Шаги:
-1. Патч `.env` на сервере (`APP_ENV=prod`, `APP_DEBUG=0`, `NGINX_SERVER_NAME` если нет)
-2. `git pull origin main`
-3. `docker compose build php`
-4. `docker compose up -d`
-5. `composer install --no-dev --optimize-autoloader`
-6. Миграции + `cache:warmup`
-
-### Необходимые GitHub Secrets (Settings → Secrets → environment: production)
-
-| Secret            | Описание                          |
-|-------------------|-----------------------------------|
-| `SSH_HOST`        | IP или хост сервера               |
-| `SSH_USER`        | SSH-пользователь                  |
-| `SSH_PRIVATE_KEY` | Приватный SSH-ключ                |
-| `SSH_PORT`        | SSH-порт (обычно `22`)            |
-| `DEPLOY_PATH`     | Путь к проекту на сервере         |
-
----
-
-## Настройка production-сервера (один раз)
-
-### 1. Клонировать репозиторий
-
-```bash
-git clone <repo-url> /path/to/project
-cd /path/to/project
-```
-
-### 2. Создать корневой `.env`
-
-```bash
-cp .env.example .env
-```
-
-Заполнить реальными значениями:
-
-```dotenv
-APP_ENV=prod
-APP_DEBUG=0
-
-NGINX_SERVER_NAME=yourdomain.com   # ← ваш домен
-
-MARIADB_DATABASE=blog
-MARIADB_USER=blog_user
-MARIADB_PASSWORD=strong_password
-MARIADB_ROOT_PASSWORD=strong_root_password
-```
-
-### 3. Создать `app/.env.prod.local`
-
-```bash
-cp app/.env.prod.local.example app/.env.prod.local
-```
-
-Заполнить:
-
-```dotenv
-APP_SECRET=сгенерированная_строка_32_символа
-```
-
-Сгенерировать `APP_SECRET`:
-
-```bash
-php -r "echo bin2hex(random_bytes(16));"
-```
-
-### 4. Первый запуск
-
-```bash
-make run ENV=prod
-```
-
-После этого все последующие деплои выполняет CD автоматически при пуше в `main`.
-
----
-
-## Структура проекта
-
-```
-project/
-├── app/                        # Symfony-приложение
-│   ├── src/
-│   │   ├── Controller/         # BlogController, Admin/PostController, SecurityController
-│   │   ├── Entity/             # User, Post, Category
-│   │   ├── Form/               # PostType
-│   │   ├── Repository/
-│   │   └── DataFixtures/       # AppFixtures
-│   ├── migrations/
-│   ├── templates/              # Twig-шаблоны
-│   ├── config/
-│   ├── .env, .env.prod
-│   ├── .php-cs-fixer.dist.php
-│   └── phpstan.neon
-├── docker/
-│   ├── php/Dockerfile          # PHP 8.3-fpm-alpine
-│   └── nginx/
-│       └── default.conf.template   # Nginx vhost (домен через ${NGINX_SERVER_NAME})
-├── .github/
-│   └── workflows/
-│       ├── ci.yml              # CI: lint + tests
-│       └── cd.yml              # CD: деплой на сервер
-├── docker-compose.yml
-├── Makefile
-├── .env.example
-└── README.md
-```
-
----
-
-## Тестовые данные (фикстуры)
-
-После `make run` в БД будет:
-
-| Таблица         | Записей |
-|-----------------|---------|
-| `blog_user`     | 5       |
-| `blog_category` | 5       |
-| `blog_post`     | 30      |
-
-**Администратор:** `admin@example.com` / пароль: `password`
-
-## Маршруты
-
-| URL                 | Описание                   |
-|---------------------|----------------------------|
-| `/`                 | Список постов              |
-| `/category/{slug}`  | Посты по категории         |
-| `/post/{slug}`      | Страница поста             |
-| `/login`            | Вход                       |
-| `/register`         | Регистрация                |
-| `/admin/post/`      | Список постов (ROLE_ADMIN) |
-| `/admin/post/new`   | Создать пост (ROLE_ADMIN)  |

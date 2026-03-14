@@ -1,53 +1,60 @@
 services:
+
+  # ─── MySQL 8.4 LTS ───────────────────────────────────────────────────────────
   db:
-    image: mariadb:11.3
+    image: mysql:8.4
     restart: unless-stopped
-    env_file:
-      - .env
+    env_file: .env
     environment:
-      MARIADB_DATABASE: ${MARIADB_DATABASE}
-      MARIADB_USER: ${MARIADB_USER}
-      MARIADB_PASSWORD: ${MARIADB_PASSWORD}
-      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD}
+      MYSQL_DATABASE:      ${MYSQL_DATABASE}
+      MYSQL_USER:          ${MYSQL_USER}
+      MYSQL_PASSWORD:      ${MYSQL_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
     volumes:
       - db_data:/var/lib/mysql
+      - ./docker/mysql/my.cnf:/etc/mysql/conf.d/my.cnf:ro
     networks:
       - backend
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "--silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
 
+  # ─── PHP 8.5 FPM ─────────────────────────────────────────────────────────────
   php:
     build:
       context: .
       dockerfile: docker/php/Dockerfile
     restart: unless-stopped
-    env_file:
-      - .env
+    env_file: .env
     environment:
-      APP_ENV: ${APP_ENV:-dev}
-      APP_DEBUG: ${APP_DEBUG:-1}
-      DB_HOST: db
-      DB_DATABASE: ${MARIADB_DATABASE}
-      DB_USERNAME: ${MARIADB_USER}
-      DB_PASSWORD: ${MARIADB_PASSWORD}
+      APP_ENV:      ${APP_ENV:-dev}
+      APP_DEBUG:    ${APP_DEBUG:-1}
+      APP_SECRET:   ${APP_SECRET}
+      DATABASE_URL: "mysql://${MYSQL_USER}:${MYSQL_PASSWORD}@db:3306/${MYSQL_DATABASE}?serverVersion=8.4&charset=utf8mb4"
     volumes:
-      - ./:/var/www/html
+      - ./app:/var/www/html
     networks:
       - backend
     depends_on:
-      - db
+      db:
+        condition: service_healthy
 
+  # ─── Nginx 1.27 ──────────────────────────────────────────────────────────────
   nginx:
     build:
       context: .
       dockerfile: docker/nginx/Dockerfile
     restart: unless-stopped
     ports:
-      - "80:80"
-      - "443:443"
+      - "${NGINX_HTTP_PORT:-80}:80"
+      - "${NGINX_HTTPS_PORT:-443}:443"
     environment:
       NGINX_SERVER_NAME: ${NGINX_SERVER_NAME:-localhost}
-      NGINX_ENVSUBST_TEMPLATE_VARS: NGINX_SERVER_NAME
     volumes:
-      - ./:/var/www/html
+      - ./app:/var/www/html
       - ./docker/nginx/default.conf.template:/etc/nginx/templates/default.conf.template:ro
     depends_on:
       - php

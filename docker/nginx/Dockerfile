@@ -5,4 +5,4 @@ RUN apk add --no-cache openssl \
     && openssl req -x509 -nodes -days 3650 -newkey rsa:2048 \
          -keyout /etc/nginx/ssl/nginx.key \
          -out    /etc/nginx/ssl/nginx.crt \
-         -subj   "/C=RU/ST=Moscow/L=Moscow/O=Blog/CN=contextbot.ru"
+         -subj   "/C=RU/ST=Moscow/L=Moscow/O=App/CN=localhost"

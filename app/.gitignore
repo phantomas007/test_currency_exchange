@@ -1,3 +1,12 @@
+/.env.local
+/.env.*.local
+/var/
+/vendor/
+/public/bundles/
+###> symfony/web-profiler-bundle ###
+/var/log/
+###< symfony/web-profiler-bundle ###
+
 ###> symfony/framework-bundle ###
 /.env.local
 /.env.local.php
@@ -8,7 +17,7 @@
 /vendor/
 ###< symfony/framework-bundle ###
 
-###> friendsofphp/php-cs-fixer ###
-/.php-cs-fixer.php
-/.php-cs-fixer.cache
-###< friendsofphp/php-cs-fixer ###
+###> phpunit/phpunit ###
+/phpunit.xml
+/.phpunit.cache/
+###< phpunit/phpunit ###
